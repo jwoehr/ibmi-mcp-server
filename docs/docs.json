@@ -8,7 +8,7 @@
     "light": "#4285F4",
     "dark": "#1e3a8a"
   },
-  "favicon": "",
+  "favicon": "/favicon.svg",
   "navigation": {
     "tabs": [
       {
@@ -64,7 +64,8 @@
               },
               "sql-tools/parameter-guide",
               "sql-tools/output-formats",
-              "sql-tools/using-default-tools"
+              "sql-tools/using-default-tools",
+              "test-with-mcpjam"
             ]
           }
         ]
@@ -84,6 +85,7 @@
             "pages": [
               "cli/commands",
               "cli/configuration",
+              "cli/sessions",
               "cli/output-formats",
               "cli/yaml-tools"
             ]
@@ -92,17 +94,6 @@
             "group": "Advanced",
             "pages": [
               "cli/agent-integration"
-            ]
-          }
-        ]
-      },
-      {
-        "tab": "Agent Integrations",
-        "groups": [
-          {
-            "group": "Getting Started",
-            "pages": [
-              "agents/overview"
             ]
           }
         ]
@@ -127,13 +118,13 @@
             "group": "Client Setup",
             "pages": [
               "clients/overview",
+              "clients/bob",
               "clients/claude-desktop",
               "clients/claude-code",
-              "clients/bob",
               "clients/vscode",
-              "clients/cursor",
               "clients/gemini-cli",
-              "clients/cline"
+              "clients/cline",
+              "agents/overview"
             ]
           }
         ]
@@ -159,6 +150,16 @@
       ]
     }
   },
+  "redirects": [
+    {
+      "source": "/agents/security",
+      "destination": "/agents/overview"
+    },
+    {
+      "source": "/agents/agno/:slug*",
+      "destination": "/agents/overview"
+    }
+  ],
   "navbar": {
     "links": [
       {
@@ -180,7 +181,6 @@
      "claude",
      "perplexity",
      "mcp",
-     "cursor",
      "vscode"
    ]
   },

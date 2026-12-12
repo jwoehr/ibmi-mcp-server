@@ -49,7 +49,7 @@ function minutes(seconds: number): string {
 
 /**
  * Test connectivity to an IBM i system by opening a new connection (never
- * an open SSH session), running a trivial query, and closing it.
+ * an open session), running a trivial query, and closing it.
  */
 async function testSystemConnection(
   name: string,
@@ -158,18 +158,16 @@ export function registerSystemCommand(program: Command): void {
                   VALUE:
                     sys.sshHostKeySha256 ?? "(not set: host key not verified)",
                 },
-                {
-                  PROPERTY: "keepSession",
-                  VALUE: String(sys.keepSession !== false),
-                },
               ]
             : []),
+          { PROPERTY: "keepSession", VALUE: String(sys.keepSession !== false) },
           { PROPERTY: "defaultSchema", VALUE: sys.defaultSchema ?? "(none)" },
           { PROPERTY: "readOnly", VALUE: String(sys.readOnly) },
           { PROPERTY: "confirm", VALUE: String(sys.confirm) },
           { PROPERTY: "timeout", VALUE: `${sys.timeout}s` },
           { PROPERTY: "maxRows", VALUE: String(sys.maxRows) },
           { PROPERTY: "verifyTls", VALUE: String(!sys.ignoreUnauthorized) },
+          ...(sys.caFile ? [{ PROPERTY: "caFile", VALUE: sys.caFile }] : []),
           { PROPERTY: "description", VALUE: sys.description ?? "(none)" },
           {
             PROPERTY: "default",
@@ -214,13 +212,21 @@ export function registerSystemCommand(program: Command): void {
     )
     .option(
       "--no-keep-session",
-      "Open a new SSH connection for each command instead of keeping a session",
+      "Open a new connection for each command instead of keeping a session",
     )
     .option("--description <desc>", "Description")
     .option("--read-only", "Block mutation queries", false)
     .option("--default-schema <schema>", "Default schema/library")
-    .option("--verify-tls", "Verify the server's TLS certificate", false)
-    .option("--no-verify-tls", "Accept any TLS certificate (default)")
+    .option(
+      "--verify-tls",
+      "Verify the server's TLS certificate (default)",
+      true,
+    )
+    .option("--no-verify-tls", "Accept any TLS certificate")
+    .option(
+      "--ca-file <path>",
+      "PEM file to verify the server's TLS certificate against (a CA bundle or a self-signed certificate)",
+    )
     .action(async (name: string, opts, cmd: Command) => {
       const format = getFormat(cmd);
       try {
@@ -261,6 +267,18 @@ export function registerSystemCommand(program: Command): void {
           );
         }
 
+        const caFile = opts["caFile"] as string | undefined;
+        if (caFile && !(opts["verifyTls"] as boolean)) {
+          throw new Error(
+            "--ca-file says what to verify the certificate against, and --no-verify-tls turns verification off. Use one of them.",
+          );
+        }
+        if (caFile && opts["sshKey"]) {
+          throw new Error(
+            "--ca-file applies to the Mapepire daemon: a system with --ssh-key does not use it.",
+          );
+        }
+
         const system: SystemConfig = {
           host,
           port,
@@ -275,11 +293,9 @@ export function registerSystemCommand(program: Command): void {
                 ...(opts["sshTechnique"]
                   ? { sshTechnique: opts["sshTechnique"] as "tcp" | "cli" }
                   : {}),
-                ...(opts["keepSession"] === false
-                  ? { keepSession: false }
-                  : {}),
               }
             : {}),
+          ...(opts["keepSession"] === false ? { keepSession: false } : {}),
           description: opts["description"] as string | undefined,
           defaultSchema: opts["defaultSchema"] as string | undefined,
           readOnly: opts["readOnly"] as boolean,
@@ -287,6 +303,7 @@ export function registerSystemCommand(program: Command): void {
           timeout: 60,
           maxRows: 5000,
           ignoreUnauthorized: !(opts["verifyTls"] as boolean),
+          ...(caFile ? { caFile } : {}),
         };
 
         upsertSystem(name, system);
@@ -408,7 +425,7 @@ export function registerSystemCommand(program: Command): void {
   // ── ibmi system status ──
   system
     .command("status")
-    .description("Show the transport and SSH session of each system")
+    .description("Show the transport and session of each system")
     .action(async (_opts, cmd: Command) => {
       const format = getFormat(cmd);
       try {
@@ -421,15 +438,19 @@ export function registerSystemCommand(program: Command): void {
         const data = Object.entries(config.systems).map(([name, sys]) => {
           let session = "-";
           let pid: number | undefined;
-          if (sys.sshKey && sys.keepSession === false) {
+          if (sys.keepSession === false) {
             session = "off";
-          } else if (sys.sshKey) {
+          } else {
             const socket = currentSocket({
               name,
               config: sys,
               source: "flag",
             });
-            const open = sessions.find((s) => s.socket === socket);
+            // A system whose password is typed at each command: its socket
+            // depends on that password, so match on the name
+            const open = sessions.find((s) =>
+              socket ? s.socket === socket : s.info.system === name,
+            );
             if (open) {
               shown.add(open.socket);
               pid = open.info.pid;
@@ -454,7 +475,9 @@ export function registerSystemCommand(program: Command): void {
           if (shown.has(open.socket)) continue;
           data.push({
             SYSTEM: open.info.system,
-            TRANSPORT: `ssh · ${open.info.technique}`,
+            TRANSPORT: open.info.technique
+              ? `${open.info.transport ?? "ssh"} · ${open.info.technique}`
+              : open.info.transport,
             SESSION: `open · earlier settings · idle ${minutes(open.info.idleSeconds)} of ${minutes(open.info.idleTimeoutSeconds)}`,
             PID: open.info.pid,
           });
@@ -480,8 +503,8 @@ export function registerSystemCommand(program: Command): void {
   // ── ibmi system disconnect [name] ──
   system
     .command("disconnect [name]")
-    .description("Close the SSH session of a system")
-    .option("--all", "Close the SSH sessions of all systems")
+    .description("Close the session of a system")
+    .option("--all", "Close the sessions of all systems")
     .action(async (name: string | undefined, opts, cmd: Command) => {
       const format = getFormat(cmd);
       try {

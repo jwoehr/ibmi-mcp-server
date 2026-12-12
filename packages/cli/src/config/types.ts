@@ -26,8 +26,8 @@ export interface SystemConfig {
   /** JDBC technique of the SSH connection. Default: `tcp`. */
   sshTechnique?: "tcp" | "cli";
   /**
-   * Keep an SSH session open between commands. Default: `true` when
-   * `sshKey` is set. Not used without `sshKey`.
+   * Keep a session open between commands, so that only the first command
+   * connects. Default: `true`.
    */
   keepSession?: boolean;
   /** Default schema/library for queries. */
@@ -42,6 +42,13 @@ export interface SystemConfig {
   maxRows: number;
   /** Ignore unauthorized SSL certificates. */
   ignoreUnauthorized: boolean;
+  /**
+   * Path to a PEM file the Mapepire certificate is verified against: a CA
+   * bundle, or the server's own self-signed certificate. The host name is
+   * still checked. Not used with `sshKey`; not allowed with
+   * `ignoreUnauthorized: true`.
+   */
+  caFile?: string;
   /** Additional YAML tool files for this system. */
   tools?: string[];
 }

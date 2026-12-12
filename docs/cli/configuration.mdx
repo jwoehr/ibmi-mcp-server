@@ -41,7 +41,7 @@ systems:
     confirm: false
     timeout: 60
     maxRows: 5000
-    ignoreUnauthorized: true
+    caFile: /path/to/dev400.pem    # only for a self-signed or private certificate
 
   prod:
     host: prod400.example.com
@@ -61,23 +61,42 @@ systems:
 | `user` | string | *required* | IBM i user profile |
 | `password` | string | — | Password or `${ENV_VAR}` reference |
 | `description` | string | — | Human-readable label |
-| `defaultSchema` | string | — | Default schema for unqualified table names |
+| `defaultSchema` | string | — | Default schema. Stored, but not applied to SQL yet |
 | `readOnly` | boolean | `false` | Restrict to SELECT statements |
-| `confirm` | boolean | `false` | Prompt for confirmation before `ibmi sql` and `ibmi tool` execute. `ibmi sql --yes` skips the prompt. Without a terminal, a single-system command runs without asking; a multi-system `ibmi sql` requires `--yes` |
-| `timeout` | number | `60` | Query timeout in seconds |
+| `confirm` | boolean | `false` | Ask before `ibmi sql` and `ibmi tool` run. `ibmi sql --yes` skips the question. In a script, a single-system command runs without asking |
+| `timeout` | number | `60` | Seconds before the CLI stops a running statement. See [Query Timeout](#query-timeout) |
 | `maxRows` | number | `5000` | Default row limit for queries |
-| `ignoreUnauthorized` | boolean | `true` | Accept any TLS certificate without verifying it. Set to `false` (or add the system with `--verify-tls`) to verify |
-| `tools` | string[] | — | Default YAML tool path(s) for this system |
+| `ignoreUnauthorized` | boolean | `false` | Accept any TLS certificate. Test systems only |
+| `caFile` | string | — | PEM file for a self-signed or private Mapepire certificate. See [TLS Certificates](#tls-certificates) |
+| `tools` | string[] | — | Default YAML tool path(s). Stored, but not applied yet; pass `--tools` |
 | `sshKey` | string | — | Connect over SSH with this private key. See [SSH Connections](#ssh-connections) |
 | `sshHostKeySha256` | string | — | Expected SSH host key fingerprint |
 | `sshTechnique` | `tcp` \| `cli` | `tcp` | JDBC technique over SSH |
-| `keepSession` | boolean | `true` | Keep an SSH session open between commands |
+| `keepSession` | boolean | `true` | Keep a [session](/cli/sessions) open between commands |
+
+### TLS Certificates
+
+The CLI verifies the certificate of the Mapepire server. If yours is self-signed or comes from your own certificate authority, set `caFile` to its PEM file:
+
+```yaml
+systems:
+  dev:
+    host: dev400.example.com
+    user: DEVUSER
+    caFile: /path/to/dev400.pem
+```
+
+The host name in the certificate must match `host`. A system without `caFile` uses `DB2i_SERVER_CERT_FILE` or `DB2i_CA_FILE` from your shell if one is set. You can't combine `caFile` with `ignoreUnauthorized: true`.
+
+### Query Timeout
+
+`timeout` applies to commands on one system. To set it for every system, export `MCP_POOL_QUERY_TIMEOUT_MS` (in milliseconds), which overrides it. Commands on several systems (`--system a,b`) use only that variable, and stop after 30 seconds if it isn't set.
 
 ---
 
 ## Environment Variable Expansion
 
-Use `${VAR_NAME}` syntax in config values to reference environment variables. These are expanded at load time:
+Use `${VAR_NAME}` in `host`, `user` and `password` to reference environment variables. The CLI expands them when it loads the file:
 
 ```yaml
 systems:
@@ -148,13 +167,15 @@ Password values are never logged, displayed in `--watch` headers, or included in
 
 ## SSH Connections
 
-A system can connect over SSH instead of the Mapepire daemon. The CLI then starts `mapepire-server` on the IBM i through SSH, so no Mapepire daemon or port `8076` is needed. A system uses SSH when it has an SSH key:
+A system with an SSH key connects over SSH, so the Mapepire daemon doesn't need to be running and port `8076` can stay closed. Add one from the command line:
 
 ```bash
 ibmi system add dev --host dev.example.com --user MYUSER \
   --ssh-key ~/.ssh/id_ed25519 \
   --ssh-host-key-sha256 SHA256:AbC...
 ```
+
+Or in the config file:
 
 ```yaml
 systems:
@@ -170,36 +191,17 @@ systems:
 | `sshKey` | — | Path to a private key, absolute or starting with `~/`. The system then connects over SSH |
 | `sshHostKeySha256` | — | Expected host key fingerprint (`SHA256:<base64>` from `ssh-keygen -lf`, or 64 hex chars). Without it the host key is **not** verified |
 | `sshTechnique` | `tcp` | JDBC technique on the IBM i: `tcp` (JTOpen, a `QZDASOINIT` job) or `cli` (the native driver, often faster) |
-| `keepSession` | `true` | Keep an SSH session open between commands (see below) |
 
 - SSH uses key authentication only. The CLI never asks for a password for an SSH system, and never sends one over SSH.
 - Key setup, supported key formats and host key verification are the same as for the MCP server: see [SSH Transport](/configuration#ssh-transport).
 - `DB2i_SSH_PASSPHRASE` (encrypted keys) and `DB2i_SSH_PORT` (default `22`) are read from the environment.
 - With the [legacy `DB2i_*` fallback](#system-resolution-order), `DB2i_SSH_KEY` and `DB2i_SSH_HOST_KEY_SHA256` select SSH in the same way.
 
-### SSH sessions
+---
 
-An SSH connection takes a few seconds to open (SSH, a Java start and the database connection). So that only the first command pays for it, the CLI keeps an SSH **session** open for each system:
+## Sessions
 
-- The first command on the system opens the session. It starts a small background process, the session host, that holds the SSH connection and one SQL job.
-- Later commands send their SQL to the session host. They take well under a second.
-- A session closes after 10 minutes with no command (`IBMI_SESSION_IDLE_SECONDS` changes this), when a statement times out, or with `ibmi system disconnect`.
-- Changed connection settings, or a new CLI version, open a new session. The old one closes when it is idle.
-
-```bash
-ibmi system status            # the transport and session of each system
-ibmi system disconnect dev    # close the session of dev
-ibmi system disconnect --all  # close all sessions
-ibmi sql "VALUES 1" --fresh   # connect for this command only
-```
-
-<Warning>
-All commands on one system share one SQL job while the session is open. What one command sets stays for the next one: `SET SCHEMA`, temporary tables in `SESSION`, uncommitted changes. Run `ibmi system disconnect <name>` or use `--fresh` for a clean job. Set `keepSession: false` (or `system add --no-keep-session`) to open a new connection for every command.
-</Warning>
-
-The session host listens on a socket in `~/.ibmi/run/` that only your OS user can open (directory `0700`, socket `0600`). It gets the system's host, user and key path, never a password. Its log, in the same directory, records when it starts and stops and any connection error, never SQL.
-
-Not covered by sessions: systems with a password (Mapepire daemon), and `ibmi sql --system a,b` runs on several systems, which open their own connections. `ibmi system test` always opens a new connection.
+The CLI keeps the connection to each system open between commands, so later commands start faster. Set `keepSession: false` on a system to turn this off. See [Sessions](/cli/sessions).
 
 ---
 
@@ -208,11 +210,11 @@ Not covered by sessions: systems with a password (Mapepire daemon), and `ibmi sq
 Use `ibmi system` subcommands to manage connections:
 
 ```bash
-# Add a new system (interactive password prompt)
+# Add a new system (it asks for the password when it connects)
 ibmi system add staging --host staging400.example.com --user STGUSER
 
-# Add a system that verifies the server's TLS certificate
-ibmi system add prod --host prod400.example.com --user PRODUSER --verify-tls
+# Add a system whose Mapepire certificate is self-signed or privately issued
+ibmi system add prod --host prod400.example.com --user PRODUSER --ca-file /path/to/cert.pem
 
 # List all configured systems
 ibmi system list
@@ -226,10 +228,10 @@ ibmi system default prod
 # Add a system that connects over SSH
 ibmi system add dev --host dev400.example.com --user DEVUSER --ssh-key ~/.ssh/id_ed25519
 
-# Show the transport and SSH session of each system
+# Show the transport and session of each system
 ibmi system status
 
-# Close the SSH session of a system
+# Close the session of a system
 ibmi system disconnect dev
 
 # Test connectivity
@@ -251,8 +253,9 @@ When determining the output format, the CLI checks in this order:
 
 1. `--raw` flag (equivalent to `--format json`)
 2. `--format <type>` flag
-3. `format:` in config file
-4. Auto-detect: `table` for TTY, `json` for piped output
+3. `--stream` flag (one JSON object per line)
+4. `format:` in config file
+5. Auto-detect: `table` for TTY, `json` for piped output
 
 Set a default in your config to always get consistent output:
 

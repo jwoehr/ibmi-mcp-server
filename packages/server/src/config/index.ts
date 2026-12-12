@@ -421,20 +421,26 @@ const EnvSchema = z.object({
     .string()
     .min(1, "DB2i_PASS is required for IBM i connections.")
     .optional(),
-  /** Ignore unauthorized SSL certificates for Mapepire. From `DB2i_IGNORE_UNAUTHORIZED`. Default: true. */
+  /** Ignore unauthorized SSL certificates for Mapepire. From `DB2i_IGNORE_UNAUTHORIZED`. Default: false (certificates are verified). */
   DB2i_IGNORE_UNAUTHORIZED: z
     .string()
     .optional()
-    .default("true")
+    .default("false")
     .transform((val) => val === "true" || val === "1"),
 
   /**
-   * How the built-in authorization server verifies the Mapepire server's
-   * certificate: the PEM of that exact certificate (`DB2i_SERVER_CERT_FILE`,
-   * host name not checked) or a PEM CA bundle (`DB2i_CA_FILE`, host name
-   * checked). With neither, Node's trust store is used, unless
-   * `DB2i_IGNORE_UNAUTHORIZED=true` is set: that turns verification off and
-   * cannot be combined with either file.
+   * How Mapepire TLS trust material is supplied:
+   * - Built-in IBM i sign-on: `DB2i_SERVER_CERT_FILE` is an exact certificate
+   *   pin (hostname not checked); `DB2i_CA_FILE` is a CA bundle (hostname
+   *   checked). With neither, Node's trust store is used.
+   * - Service-account / deprecated HTTP-auth pools: both files are passed as
+   *   Mapepire `ca` (trust anchor) with hostname verification still on — not
+   *   the OAuth pin semantics. YAML sources use their own `server-cert-file` /
+   *   `ca-file` only and do not inherit these env files (Node's `ca` replaces
+   *   default roots). With neither env nor per-source fields, Node's trust
+   *   store is used.
+   * `DB2i_IGNORE_UNAUTHORIZED=true` turns verification off and cannot be
+   * combined with either file. Pools never fetch a certificate from the peer.
    */
   DB2i_SERVER_CERT_FILE: optionalSetting,
   DB2i_CA_FILE: optionalSetting,
@@ -646,6 +652,9 @@ const CheckedEnvSchema = EnvSchema.superRefine((env, ctx) => {
       "Set DB2i_SERVER_CERT_FILE (the exact certificate) or DB2i_CA_FILE (a CA bundle), not both.",
     );
   }
+  // DB2i_IGNORE_UNAUTHORIZED=true with a certificate file is refused when the
+  // server starts (index.ts), not here: the ibmi CLI imports this module
+  // before it sets DB2i_IGNORE_UNAUTHORIZED for the selected system.
 
   if (env.MCP_AUTH_MODE !== "oauth" || env.OAUTH_ISSUER_URL) {
     return;
@@ -784,6 +793,9 @@ export interface Db2iSshConfig {
   technique: "tcp" | "cli";
 }
 
+/** Set by assigning `config.poolTimeouts.queryTimeoutMs`. */
+let queryTimeoutOverride: number | undefined;
+
 export const config = {
   mcpServerName: env.MCP_SERVER_NAME || pkg.name,
   mcpServerVersion: env.MCP_SERVER_VERSION || pkg.version,
@@ -898,7 +910,7 @@ export const config = {
     const user = process.env.DB2i_USER;
     const password = process.env.DB2i_PASS;
     if (!host || !user || !password) return undefined;
-    const ignoreRaw = process.env.DB2i_IGNORE_UNAUTHORIZED ?? "true";
+    const ignoreRaw = process.env.DB2i_IGNORE_UNAUTHORIZED ?? "false";
     const jdbcOptions = this.db2iJdbcOptions;
     return {
       host,
@@ -1015,7 +1027,22 @@ export const config = {
   /** Connection pool timeout configuration. From `MCP_POOL_*` environment variables. */
   poolTimeouts: {
     idleTimeoutMs: env.MCP_POOL_IDLE_TIMEOUT_MS,
-    queryTimeoutMs: env.MCP_POOL_QUERY_TIMEOUT_MS,
+    /**
+     * Read from `MCP_POOL_QUERY_TIMEOUT_MS` at each use, because the CLI sets
+     * it per system after this module has been imported. An invalid value
+     * keeps the one read at startup. Assigning a number overrides the
+     * environment (tests do this).
+     */
+    get queryTimeoutMs(): number {
+      if (queryTimeoutOverride !== undefined) return queryTimeoutOverride;
+      const parsed = EnvSchema.shape.MCP_POOL_QUERY_TIMEOUT_MS.safeParse(
+        process.env.MCP_POOL_QUERY_TIMEOUT_MS,
+      );
+      return parsed.success ? parsed.data : env.MCP_POOL_QUERY_TIMEOUT_MS;
+    },
+    set queryTimeoutMs(ms: number) {
+      queryTimeoutOverride = ms;
+    },
   },
 
   /** Pagination configuration for SQL tool fetches. From `IBMI_PAGINATION_*` environment variables. */

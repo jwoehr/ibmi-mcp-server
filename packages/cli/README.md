@@ -48,7 +48,7 @@ These apply to every command:
 | `--stream` | NDJSON output (one JSON object per line); implies JSON unless `--format` is given |
 | `--output <path>` | Write output to a file instead of stdout (commands that query a system: `sql`, `tool`, `schemas`, `tables`, `columns`, `related`, `describe`, `validate`) |
 | `--watch <seconds>` | Re-run command at interval (Ctrl+C to stop); same commands as `--output`. With `--output`, the file is rewritten after every run |
-| `--fresh` | Connect for this command only; do not use or open an [SSH session](#ssh-connections) |
+| `--fresh` | Connect for this command only; do not use or open a [session](#sessions) |
 | `--tools <path>` | Path to YAML tool file(s), comma-separated |
 | `--no-color` | Disable colored output |
 
@@ -128,7 +128,7 @@ Each YAML tool's parameters become CLI flags automatically (`snake_case` → `--
 
 | Option | Description |
 |--------|-------------|
-| `--dry-run` | Show resolved SQL and parameters without executing |
+| `--dry-run` | Show the SQL and parameters without executing |
 
 Requires `--tools` to specify the YAML file(s).
 
@@ -151,18 +151,18 @@ ibmi toolsets --tools ../../tools/
 ```bash
 ibmi system list                          # list all configured systems
 ibmi system show dev                      # show system details
-ibmi system add dev --host h --user u     # add (prompts for missing fields)
-ibmi system add prod --host h --user u --verify-tls   # verify the TLS certificate
+ibmi system add dev --host h --user u     # add (prompts for a missing host or user)
+ibmi system add prod --host h --user u --ca-file cert.pem   # verify against this certificate
 ibmi system remove dev                    # remove a system
 ibmi system default dev                   # set default system
 ibmi system test dev                      # test connectivity (live)
 ibmi system test --all                    # test all systems
-ibmi system status                        # transport and SSH session of each system
-ibmi system disconnect dev                # close the SSH session of dev (--all for all)
+ibmi system status                        # transport and session of each system
+ibmi system disconnect dev                # close the session of dev (--all for all)
 ibmi system config-path                   # show config file locations
 ```
 
-`system add` does not verify the server's TLS certificate unless `--verify-tls` is given (it stores `ignoreUnauthorized: false`). `system show` reports this as `verifyTls`, and `system list` as the `VERIFY_TLS` column.
+`system add` verifies the server's TLS certificate unless `--no-verify-tls` is given (it then stores `ignoreUnauthorized: true`; `--verify-tls` is the default and stores `ignoreUnauthorized: false`). `system show` reports this as `verifyTls`, and `system list` as the `VERIFY_TLS` column. For a self-signed or privately issued Mapepire certificate, `--ca-file <path>` stores `caFile`: the PEM file (a CA bundle or the server's own certificate) that this system's certificate is verified against.
 
 ### `ibmi config show` — Inspect Configuration
 
@@ -246,7 +246,7 @@ systems:
     confirm: false
     timeout: 60
     maxRows: 5000
-    ignoreUnauthorized: true
+    caFile: /path/to/dev.pem    # only for a self-signed or private certificate
   prod:
     host: prod400.example.com
     port: 8076
@@ -256,7 +256,7 @@ systems:
     confirm: true
 ```
 
-`${VAR}` references are expanded from environment variables at load time.
+`${VAR}` references in `host`, `user` and `password` are expanded from environment variables when the file is loaded.
 
 The CLI writes the user config file `~/.ibmi/config.yaml` with mode `0600` (owner read/write only), because it can hold plaintext passwords.
 
@@ -287,11 +287,19 @@ ibmi system add dev --host dev.example.com --user MYUSER \
   --ssh-key ~/.ssh/id_ed25519 --ssh-host-key-sha256 SHA256:AbC...
 ```
 
-Optional: `--ssh-technique cli` (default `tcp`) and `--no-keep-session`. In the config file these are `sshKey`, `sshHostKeySha256`, `sshTechnique` and `keepSession`.
+Optional: `--ssh-technique cli` (default `tcp`). In the config file these are `sshKey`, `sshHostKeySha256` and `sshTechnique`.
 
-The first command on an SSH system opens an **SSH session**: a background process that keeps the SSH connection and one SQL job open, so later commands skip the connect and run in well under a second. A session closes after 10 minutes with no command (`IBMI_SESSION_IDLE_SECONDS`), after a statement times out, or with `ibmi system disconnect`. All commands on one system share its SQL job while the session is open, so `SET SCHEMA` and temporary tables stay from one command to the next; use `--fresh` or `ibmi system disconnect` for a clean job.
+### Sessions
 
-Sessions live in `~/.ibmi/run/` (directory `0700`, sockets `0600`). Details: [SSH Connections](https://github.com/IBM/ibmi-mcp-server/blob/main/docs/cli/configuration.mdx#ssh-connections).
+The CLI keeps the connection to each system open between commands, so later commands start faster. A session closes after 5 minutes without a command.
+
+```bash
+ibmi system status            # see open sessions
+ibmi system disconnect dev    # close one
+ibmi sql "VALUES 1" --fresh   # run one command without a session
+```
+
+Don't rely on anything an earlier command left on its job, such as a `QTEMP` table. While a session is open, any program running under your OS user can use it without the password; pass `--no-keep-session` to `ibmi system add` to turn sessions off for a system. See [Sessions](https://github.com/IBM/ibmi-mcp-server/blob/main/docs/cli/sessions.mdx).
 
 ---
 
@@ -300,11 +308,11 @@ Sessions live in `~/.ibmi/run/` (directory `0700`, sockets `0600`). Details: [SS
 ### Table (default for TTY)
 
 ```
-┌────────────────┬───────┐
-│ SCHEMA_NAME    │ TYPE  │
-├────────────────┼───────┤
-│ MYLIB          │ USER  │
-└────────────────┴───────┘
+┌─────────────┬─────────────┬────────────────────┬─────────────┐
+│ SCHEMA_NAME │ SCHEMA_TEXT │ SYSTEM_SCHEMA_NAME │ SCHEMA_SIZE │
+├─────────────┼─────────────┼────────────────────┼─────────────┤
+│ MYLIB       │ My library  │ MYLIB              │ 1048576     │
+└─────────────┴─────────────┴────────────────────┴─────────────┘
 [dev] myhost.com · 1 row · 0.25s
 ```
 
@@ -318,7 +326,7 @@ Columns are as wide as their longest value; cell values are not truncated. For w
   "system": "dev",
   "host": "myhost.com",
   "command": "list_schemas",
-  "data": [{"SCHEMA_NAME": "MYLIB", "TYPE": "USER"}],
+  "data": [{"SCHEMA_NAME": "MYLIB", "SCHEMA_TEXT": "My library", "SYSTEM_SCHEMA_NAME": "MYLIB", "SCHEMA_SIZE": 1048576}],
   "meta": {"rows": 1, "hasMore": false, "elapsed_ms": 250}
 }
 ```
@@ -326,15 +334,14 @@ Columns are as wide as their longest value; cell values are not truncated. For w
 ### NDJSON (`--stream`)
 
 ```
-{"SCHEMA_NAME":"MYLIB","TYPE":"USER"}
-{"SCHEMA_NAME":"QSYS2","TYPE":"SYSTEM"}
+{"SCHEMA_NAME":"MYLIB","SCHEMA_TEXT":"My library","SYSTEM_SCHEMA_NAME":"MYLIB","SCHEMA_SIZE":1048576}
 ```
 
 ### CSV (`--format csv`)
 
 ```
-SCHEMA_NAME,TYPE
-MYLIB,USER
+SCHEMA_NAME,SCHEMA_TEXT,SYSTEM_SCHEMA_NAME,SCHEMA_SIZE
+MYLIB,My library,MYLIB,1048576
 ```
 
 Object and array values are written as JSON text.
@@ -378,6 +385,9 @@ Changes in behaviour since 0.6.x:
 | Changed | What to do |
 |---------|------------|
 | Node.js | Node.js 22.17 or later is required. |
+| TLS | The Mapepire certificate is verified by default. For a self-signed or privately issued certificate, set `caFile` (`system add --ca-file`), or `DB2i_CA_FILE` with `DB2i_*` variables. A system that stores `ignoreUnauthorized: true` keeps accepting any certificate. |
+| Sessions | Every system keeps a [session](#sessions) open between commands, so commands may share SQL jobs, and processes of your OS user can use an open session without the password. Set `keepSession: false` on a system, or pass `--fresh`, to connect for every command. |
+| Timeout | A system's `timeout` now applies to its statements, with a default of 60 seconds (statements used to stop after 30). |
 | Exit codes | Derived from the SQLSTATE or error code before the message text. SQL errors that mention words like `AUTHORS` or "not authorized" now exit `3` instead of `5`; read-only violations exit `4` instead of `1`. |
 | `ibmi validate`, `ibmi describe` | `validate` exits `3` on a `FAIL` check, and `describe` exits `3` when every object failed (both were `0`). A malformed object reference in `describe` exits `2`. |
 | Multi-system `ibmi sql` | Exits `1` when any system fails (was `0`). Honours `confirm: true`: it asks once, and without a terminal it needs `--yes`. |
@@ -405,7 +415,7 @@ count=$(echo "$result" | jq '.data[0].CNT')
 
 ### NDJSON for Streaming
 
-Use `--stream` to get one JSON object per row — ideal for incremental processing:
+Use `--stream` to get one JSON object per row:
 
 ```bash
 ibmi sql "SELECT * FROM SAMPLE.EMPLOYEE" --stream | while IFS= read -r row; do
@@ -458,6 +468,8 @@ ibmi sql "SELECT * FROM TABLE(QSYS2.ACTIVE_JOB_INFO()) WHERE JOB_STATUS = 'RUN'"
 packages/cli/src/
 ├── index.ts                   # Executable entry point (the `ibmi` bin): parses argv
 ├── program.ts                 # Program setup, global options, command registration
+├── serverAuthMode.ts          # Keeps the server's OAuth settings from applying to the CLI
+├── version.ts                 # CLI version
 ├── commands/
 │   ├── sql.ts                 # ibmi sql — direct SQL execution (+ multi-system)
 │   ├── describe.ts            # ibmi describe — DDL generation
@@ -470,18 +482,21 @@ packages/cli/src/
 │   ├── columns.ts             # ibmi columns
 │   ├── related.ts             # ibmi related
 │   ├── validate.ts            # ibmi validate
+│   ├── session-host.ts        # Background process of a session
 │   └── completion.ts          # ibmi completion — shell completions
 ├── config/
 │   ├── types.ts               # TypeScript interfaces
 │   ├── schema.ts              # Zod validation schemas
 │   ├── loader.ts              # Config file discovery, parsing, merging
 │   ├── resolver.ts            # System resolution chain
+│   ├── trust-files.ts         # Certificate files of a system
 │   └── credentials.ts         # Password expansion and interactive prompts
 ├── formatters/
 │   └── output.ts              # Table, JSON, CSV, NDJSON, file output, errors
+├── session/                   # Session client and host
 └── utils/
     ├── command-helpers.ts      # withConnection wrapper, watch mode, format helpers
-    ├── connection.ts           # DB2i_* env bridge to IBMiConnectionPool
+    ├── connection.ts           # Connects a system: its session, or a pool for one command
     ├── multi-connection.ts     # Multi-system parallel execution via SourceManager
     ├── exit-codes.ts           # Semantic exit codes and error classification
     ├── yaml-loader.ts          # YAML tool file loading and merging
@@ -493,10 +508,10 @@ packages/cli/src/
 Most data commands use the `withConnection(cmd, toolName, action)` wrapper which handles the full lifecycle:
 
 1. Resolve target system
-2. Connect (set env vars for the connection pool)
+2. Connect through the system's session, or prepare a connection for this command
 3. Execute the action callback
 4. Render output (table/json/csv/ndjson)
-5. Cleanup (close pool)
+5. Cleanup (detach from the session, or close the connection)
 6. Set exit code on error
 
 This keeps each command focused on its query logic.

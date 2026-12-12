@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
+This file records the releases from before the server and the CLI were versioned separately, when one `v<version>` tag released both packages. Each package now keeps its own changelog: [`packages/server/CHANGELOG.md`](./packages/server/CHANGELOG.md) for `@ibm/ibmi-mcp-server` and [`packages/cli/CHANGELOG.md`](./packages/cli/CHANGELOG.md) for `@ibm/ibmi-cli`.
 
 ## [0.6.2](https://github.com/IBM/ibmi-mcp-server/compare/v0.6.1...v0.6.2) (2026-10-07)
 
